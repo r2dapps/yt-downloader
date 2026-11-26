@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -14,13 +15,11 @@ from core.downloader import (
     AUDIO_QUALITIES,
     VIDEO_QUALITIES,
     DownloadProgress,
-    MediaEntry,
     MediaFormat,
     MediaInfo,
     download_media,
     fetch_media_info,
     fetch_thumbnail_bytes,
-    search_youtube,
 )
 from state.settings import AppSettings, SettingsStore, get_app_dir
 
@@ -69,7 +68,7 @@ def _bytes_to_photo(raw: bytes | None, size: tuple[int, int]) -> ImageTk.PhotoIm
 
 
 class DownloaderApp(tk.Tk):
-    """Compact desktop app for YouTube browsing, preview cards, and downloads."""
+    """Compact desktop app with YouTube browser, preview card, and downloader."""
 
     def __init__(self, store: SettingsStore | None = None) -> None:
         super().__init__()
@@ -79,12 +78,13 @@ class DownloaderApp(tk.Tk):
         self._cancel_event = threading.Event()
         self._is_running = False
         self._preview_photo: ImageTk.PhotoImage | None = None
-        self._search_photos: list[ImageTk.PhotoImage] = []
         self._current_info: MediaInfo | None = None
+        self._available_video_qualities: tuple[str, ...] = VIDEO_QUALITIES
+        self._browser_proc: subprocess.Popen | None = None
 
         self.title("YT Downloader")
-        self.geometry("620x510")
-        self.minsize(560, 470)
+        self.geometry("620x500")
+        self.minsize(560, 460)
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -104,29 +104,19 @@ class DownloaderApp(tk.Tk):
         self._status_var = tk.StringVar(value="Idle")
         self._item_var = tk.StringVar(value="")
         self._progress_var = tk.DoubleVar(value=0.0)
-        self._search_var = tk.StringVar()
 
         self._configure_styles()
         self._build_ui()
         self._sync_quality_options()
 
     def _configure_styles(self) -> None:
+        self.option_add("*TCombobox*Listbox.background", SURFACE)
+        self.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.option_add("*TCombobox*Listbox.selectForeground", TEXT)
+
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure(
-            "TNotebook.Tab",
-            background=SURFACE,
-            foreground=MUTED,
-            padding=(12, 6),
-            borderwidth=0,
-            font=("Segoe UI", 9, "bold"),
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", ACCENT)],
-            foreground=[("selected", TEXT)],
-        )
         style.configure(
             "Dark.TCombobox",
             fieldbackground=SURFACE,
@@ -136,6 +126,13 @@ class DownloaderApp(tk.Tk):
             bordercolor=BORDER,
             lightcolor=SURFACE,
             darkcolor=SURFACE,
+        )
+        style.map(
+            "Dark.TCombobox",
+            fieldbackground=[("readonly", SURFACE)],
+            foreground=[("readonly", TEXT)],
+            selectbackground=[("readonly", SURFACE)],
+            selectforeground=[("readonly", TEXT)],
         )
         style.configure(
             "TProgressbar",
@@ -148,27 +145,16 @@ class DownloaderApp(tk.Tk):
         )
 
     def _build_ui(self) -> None:
-        self._tabs = ttk.Notebook(self)
-        self._tabs.pack(fill="both", expand=True, padx=10, pady=10)
-
-        self._dl_tab = tk.Frame(self._tabs, bg=BG, padx=10, pady=10)
-        self._browse_tab = tk.Frame(self._tabs, bg=BG, padx=10, pady=10)
-        self._tabs.add(self._dl_tab, text="Download")
-        self._tabs.add(self._browse_tab, text="Browse YouTube")
-
-        self._build_download_tab()
-        self._build_browse_tab()
-
-    def _build_download_tab(self) -> None:
-        tab = self._dl_tab
-        tab.columnconfigure(1, weight=1)
+        root = tk.Frame(self, bg=BG, padx=14, pady=12)
+        root.pack(fill="both", expand=True)
+        root.columnconfigure(1, weight=1)
 
         # URL row
-        tk.Label(tab, text="URL", bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(
+        tk.Label(root, text="URL", bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(
             row=0, column=0, sticky="w", pady=(0, 8)
         )
         self._url_entry = tk.Entry(
-            tab,
+            root,
             textvariable=self._url_var,
             bg=SURFACE,
             fg=TEXT,
@@ -182,8 +168,11 @@ class DownloaderApp(tk.Tk):
         self._url_entry.grid(row=0, column=1, sticky="ew", padx=(8, 6), pady=(0, 8), ipady=4)
         self._url_entry.bind("<Return>", lambda _e: self._fetch_preview())
 
+        url_btns = tk.Frame(root, bg=BG)
+        url_btns.grid(row=0, column=2, sticky="e", pady=(0, 8))
+
         self._fetch_btn = tk.Button(
-            tab,
+            url_btns,
             text="Fetch",
             command=self._fetch_preview,
             bg=SURFACE,
@@ -191,16 +180,32 @@ class DownloaderApp(tk.Tk):
             activebackground=BORDER,
             activeforeground=TEXT,
             relief="flat",
-            padx=12,
+            padx=10,
             pady=4,
             font=("Segoe UI", 9),
             cursor="hand2",
         )
-        self._fetch_btn.grid(row=0, column=2, sticky="e", pady=(0, 8))
+        self._fetch_btn.pack(side="left")
+
+        self._yt_btn = tk.Button(
+            url_btns,
+            text="Browse YT",
+            command=self._open_yt_browser,
+            bg=SURFACE,
+            fg=TEXT,
+            activebackground=ACCENT,
+            activeforeground=TEXT,
+            relief="flat",
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        self._yt_btn.pack(side="left", padx=(6, 0))
 
         # Preview Card
         self._card = tk.Frame(
-            tab, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8
+            root, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8
         )
         self._card.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 10))
         self._card.columnconfigure(1, weight=1)
@@ -214,19 +219,19 @@ class DownloaderApp(tk.Tk):
             height=5,
             font=("Segoe UI", 8),
         )
-        self._thumb_label.grid(row=0, column=0, rowspan=3, sticky="nw", padx=(0, 10))
+        self._thumb_label.grid(row=0, column=0, rowspan=4, sticky="nw", padx=(0, 10))
 
         self._card_title = tk.Label(
             self._card,
-            text="Paste a video or playlist URL and click Fetch",
+            text="Paste a URL or click Browse YT",
             bg=CARD,
             fg=TEXT,
             anchor="w",
             justify="left",
-            wraplength=370,
+            wraplength=390,
             font=("Segoe UI", 9, "bold"),
         )
-        self._card_title.grid(row=0, column=1, columnspan=2, sticky="nw")
+        self._card_title.grid(row=0, column=1, sticky="nw")
 
         self._card_meta = tk.Label(
             self._card,
@@ -237,6 +242,18 @@ class DownloaderApp(tk.Tk):
             font=("Segoe UI", 8),
         )
         self._card_meta.grid(row=1, column=1, sticky="nw", pady=(2, 0))
+
+        self._card_desc = tk.Label(
+            self._card,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=390,
+            font=("Segoe UI", 8),
+        )
+        self._card_desc.grid(row=2, column=1, sticky="nw", pady=(3, 0))
 
         self._open_btn = tk.Button(
             self._card,
@@ -253,7 +270,7 @@ class DownloaderApp(tk.Tk):
             state="disabled",
             cursor="hand2",
         )
-        self._open_btn.grid(row=2, column=1, sticky="sw", pady=(4, 0))
+        self._open_btn.grid(row=3, column=1, sticky="sw", pady=(6, 0))
 
         self._playlist_box = tk.Listbox(
             self._card,
@@ -266,8 +283,8 @@ class DownloaderApp(tk.Tk):
         )
         self._playlist_box.bind("<Double-Button-1>", self._on_playlist_item_dblclick)
 
-        # Format & Quality row
-        opt_frame = tk.Frame(tab, bg=BG)
+        # Format & Quality dropdowns
+        opt_frame = tk.Frame(root, bg=BG)
         opt_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))
 
         tk.Label(opt_frame, text="Format", bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(
@@ -298,11 +315,11 @@ class DownloaderApp(tk.Tk):
         self._quality_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_settings())
 
         # Folder row
-        tk.Label(tab, text="Folder", bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(
+        tk.Label(root, text="Folder", bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(
             row=3, column=0, sticky="w", pady=(0, 10)
         )
         self._folder_entry = tk.Entry(
-            tab,
+            root,
             textvariable=self._folder_var,
             bg=SURFACE,
             fg=TEXT,
@@ -316,7 +333,7 @@ class DownloaderApp(tk.Tk):
         self._folder_entry.grid(row=3, column=1, sticky="ew", padx=(8, 6), pady=(0, 10), ipady=4)
 
         self._browse_btn = tk.Button(
-            tab,
+            root,
             text="Browse",
             command=self._choose_folder,
             bg=SURFACE,
@@ -332,7 +349,7 @@ class DownloaderApp(tk.Tk):
         self._browse_btn.grid(row=3, column=2, sticky="e", pady=(0, 10))
 
         # Action buttons
-        btn_frame = tk.Frame(tab, bg=BG)
+        btn_frame = tk.Frame(root, bg=BG)
         btn_frame.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(0, 10))
 
         self._download_btn = tk.Button(
@@ -369,87 +386,53 @@ class DownloaderApp(tk.Tk):
 
         # Progress
         self._progress_bar = ttk.Progressbar(
-            tab, variable=self._progress_var, maximum=100.0, mode="determinate"
+            root, variable=self._progress_var, maximum=100.0, mode="determinate"
         )
         self._progress_bar.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(0, 6))
 
         self._item_label = tk.Label(
-            tab, textvariable=self._item_var, bg=BG, fg=TEXT, anchor="w", font=("Segoe UI", 9)
+            root, textvariable=self._item_var, bg=BG, fg=TEXT, anchor="w", font=("Segoe UI", 9)
         )
         self._item_label.grid(row=6, column=0, columnspan=3, sticky="ew")
 
         self._status_label = tk.Label(
-            tab, textvariable=self._status_var, bg=BG, fg=MUTED, anchor="w", font=("Consolas", 9)
+            root, textvariable=self._status_var, bg=BG, fg=MUTED, anchor="w", font=("Consolas", 9)
         )
         self._status_label.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(2, 0))
 
-    def _build_browse_tab(self) -> None:
-        tab = self._browse_tab
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        top = tk.Frame(tab, bg=BG)
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        top.columnconfigure(0, weight=1)
-
-        self._search_entry = tk.Entry(
-            top,
-            textvariable=self._search_var,
-            bg=SURFACE,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            highlightcolor=ACCENT,
-            font=("Segoe UI", 10),
+    def _open_yt_browser(self) -> None:
+        if self._browser_proc and self._browser_proc.poll() is None:
+            return
+        cmd = (
+            [sys.executable, "--browser"]
+            if getattr(sys, "frozen", False)
+            else [sys.executable, str(Path(get_app_dir()) / "main.py"), "--browser"]
         )
-        self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6), ipady=4)
-        self._search_entry.bind("<Return>", lambda _e: self._run_search())
-
-        self._search_btn = tk.Button(
-            top,
-            text="Search",
-            command=self._run_search,
-            bg=ACCENT,
-            fg=TEXT,
-            activebackground=ACCENT_HOVER,
-            activeforeground=TEXT,
-            relief="flat",
-            padx=14,
-            pady=4,
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
+        self._browser_proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
         )
-        self._search_btn.grid(row=0, column=1, sticky="e")
+        threading.Thread(target=self._read_browser_urls, daemon=True).start()
 
-        container = tk.Frame(tab, bg=BG)
-        container.grid(row=1, column=0, sticky="nsew")
-        container.rowconfigure(0, weight=1)
-        container.columnconfigure(0, weight=1)
+    def _read_browser_urls(self) -> None:
+        proc = self._browser_proc
+        if not proc or not proc.stdout:
+            return
+        for line in proc.stdout:
+            clean = line.strip()
+            if clean.startswith("URL:"):
+                url = clean[4:].strip()
+                self.after(0, self._on_browser_url, url)
 
-        self._canvas = tk.Canvas(container, bg=BG, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(container, orient="vertical", command=self._canvas.yview)
-        self._results_frame = tk.Frame(self._canvas, bg=BG)
-
-        self._results_frame.bind(
-            "<Configure>",
-            lambda _e: self._canvas.configure(scrollregion=self._canvas.bbox("all")),
-        )
-        self._canvas_win = self._canvas.create_window((0, 0), window=self._results_frame, anchor="nw")
-        self._canvas.bind(
-            "<Configure>",
-            lambda e: self._canvas.itemconfigure(self._canvas_win, width=e.width),
-        )
-        self._canvas.configure(yscrollcommand=scrollbar.set)
-
-        self._canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
-
-        self._browse_status = tk.Label(
-            tab, text="Search YouTube videos or songs", bg=BG, fg=MUTED, anchor="w", font=("Segoe UI", 8)
-        )
-        self._browse_status.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    def _on_browser_url(self, url: str) -> None:
+        if not self.winfo_exists():
+            return
+        if url != self._url_var.get().strip():
+            self._url_var.set(url)
+            self._fetch_preview()
 
     def _on_format_change(self, _event=None) -> None:
         self._sync_quality_options()
@@ -457,7 +440,7 @@ class DownloaderApp(tk.Tk):
 
     def _sync_quality_options(self) -> None:
         fmt = FORMAT_LABELS.get(self._format_label_var.get(), "mp4")
-        values = AUDIO_QUALITIES if fmt == "mp3" else VIDEO_QUALITIES
+        values = AUDIO_QUALITIES if fmt == "mp3" else self._available_video_qualities
         self._quality_combo.configure(values=list(values))
         if self._quality_var.get() not in values:
             self._quality_var.set(values[0])
@@ -484,6 +467,7 @@ class DownloaderApp(tk.Tk):
         self._fetch_btn.configure(state="disabled")
         self._card_title.configure(text="Loading preview...")
         self._card_meta.configure(text="")
+        self._card_desc.configure(text="")
         self._playlist_box.grid_forget()
 
         def _worker() -> None:
@@ -509,11 +493,19 @@ class DownloaderApp(tk.Tk):
             return
 
         self._current_info = info
+        self._available_video_qualities = info.available_qualities
+        self._sync_quality_options()
+
         self._card_title.configure(text=info.title)
         meta_parts = [p for p in (info.channel, info.duration_str) if p]
         if info.is_playlist:
             meta_parts.append(f"Playlist ({len(info.entries)} items)")
         self._card_meta.configure(text="  |  ".join(meta_parts))
+
+        short_desc = " ".join(info.description.split())
+        if len(short_desc) > 130:
+            short_desc = short_desc[:127] + "..."
+        self._card_desc.configure(text=short_desc)
         self._open_btn.configure(state="normal")
 
         photo = _bytes_to_photo(thumb_bytes, (160, 90))
@@ -528,7 +520,7 @@ class DownloaderApp(tk.Tk):
             for idx, entry in enumerate(info.entries, 1):
                 dur = f" [{entry.duration_str}]" if entry.duration_str else ""
                 self._playlist_box.insert(tk.END, f"{idx}. {entry.title}{dur}")
-            self._playlist_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+            self._playlist_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         else:
             self._playlist_box.grid_forget()
 
@@ -546,110 +538,6 @@ class DownloaderApp(tk.Tk):
         url = self._current_info.url if self._current_info else self._url_var.get().strip()
         if url:
             webbrowser.open(url)
-
-    def _run_search(self) -> None:
-        query = self._search_var.get().strip()
-        if not query:
-            return
-        self._search_btn.configure(state="disabled")
-        self._browse_status.configure(text="Searching...")
-        for child in self._results_frame.winfo_children():
-            child.destroy()
-        self._search_photos.clear()
-
-        def _worker() -> None:
-            try:
-                results = search_youtube(query, limit=10)
-                thumbs = [fetch_thumbnail_bytes(r.thumbnail_url, timeout=5.0) for r in results]
-                self.after(0, self._render_search_results, results, thumbs, None)
-            except Exception as exc:
-                self.after(0, self._render_search_results, [], [], str(exc))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _render_search_results(
-        self, results: list[MediaEntry], thumbs: list[bytes | None], err: str | None
-    ) -> None:
-        if not self.winfo_exists():
-            return
-        self._search_btn.configure(state="normal")
-        if err:
-            self._browse_status.configure(text=f"Error: {err[:70]}")
-            return
-        self._browse_status.configure(text=f"{len(results)} results")
-
-        for entry, raw_thumb in zip(results, thumbs):
-            row = tk.Frame(
-                self._results_frame,
-                bg=CARD,
-                highlightthickness=1,
-                highlightbackground=BORDER,
-                padx=8,
-                pady=6,
-            )
-            row.pack(fill="x", pady=(0, 6))
-            row.columnconfigure(1, weight=1)
-
-            photo = _bytes_to_photo(raw_thumb, (112, 63))
-            if photo:
-                self._search_photos.append(photo)
-                tk.Label(row, image=photo, bg=SURFACE).grid(
-                    row=0, column=0, rowspan=2, padx=(0, 8), sticky="w"
-                )
-            else:
-                tk.Label(row, text="No img", bg=SURFACE, fg=MUTED, width=14, height=3).grid(
-                    row=0, column=0, rowspan=2, padx=(0, 8), sticky="w"
-                )
-
-            tk.Label(
-                row,
-                text=entry.title,
-                bg=CARD,
-                fg=TEXT,
-                anchor="w",
-                justify="left",
-                wraplength=330,
-                font=("Segoe UI", 9, "bold"),
-            ).grid(row=0, column=1, sticky="nw")
-
-            meta = "  |  ".join(p for p in (entry.channel, entry.duration_str) if p)
-            tk.Label(row, text=meta, bg=CARD, fg=MUTED, anchor="w", font=("Segoe UI", 8)).grid(
-                row=1, column=1, sticky="sw"
-            )
-
-            btns = tk.Frame(row, bg=CARD)
-            btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(6, 0))
-            tk.Button(
-                btns,
-                text="Select",
-                command=lambda u=entry.url: self._select_search_result(u, start=False),
-                bg=SURFACE,
-                fg=TEXT,
-                relief="flat",
-                padx=8,
-                pady=2,
-                font=("Segoe UI", 8),
-                cursor="hand2",
-            ).pack(fill="x", pady=(0, 4))
-            tk.Button(
-                btns,
-                text="Download",
-                command=lambda u=entry.url: self._select_search_result(u, start=True),
-                bg=ACCENT,
-                fg=TEXT,
-                relief="flat",
-                padx=8,
-                pady=2,
-                font=("Segoe UI", 8, "bold"),
-                cursor="hand2",
-            ).pack(fill="x")
-
-    def _select_search_result(self, url: str, start: bool) -> None:
-        self._url_var.set(url)
-        self._tabs.select(self._dl_tab)
-        self._fetch_preview()
-        if start:
-            self._start_download()
 
     def _set_running(self, running: bool) -> None:
         self._is_running = running
@@ -726,4 +614,6 @@ class DownloaderApp(tk.Tk):
 
     def _on_close(self) -> None:
         self._cancel_event.set()
+        if self._browser_proc and self._browser_proc.poll() is None:
+            self._browser_proc.terminate()
         self.destroy()

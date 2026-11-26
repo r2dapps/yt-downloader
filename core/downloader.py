@@ -11,7 +11,7 @@ import yt_dlp
 
 MediaFormat = Literal["mp4", "best_video", "mp3"]
 
-VIDEO_QUALITIES: tuple[str, ...] = ("Max", "2160p", "1440p", "1080p", "720p", "480p")
+VIDEO_QUALITIES: tuple[str, ...] = ("Max", "2160p", "1440p", "1080p", "720p", "480p", "360p")
 AUDIO_QUALITIES: tuple[str, ...] = ("Max (320k)", "192k", "128k")
 
 
@@ -44,7 +44,9 @@ class MediaInfo:
     url: str
     channel: str
     duration_str: str
+    description: str
     thumbnail_url: str
+    available_qualities: tuple[str, ...]
     is_playlist: bool
     entries: list[MediaEntry] = field(default_factory=list)
 
@@ -61,6 +63,12 @@ def format_duration(seconds: int | float | None) -> str:
     return f"{mins}:{secs:02d}"
 
 
+def _format_mib(num_bytes: int | float | None) -> str:
+    if not num_bytes or num_bytes <= 0:
+        return ""
+    return f"{num_bytes / (1024 * 1024):.1f} MiB"
+
+
 def _pick_thumbnail_url(info: dict) -> str:
     thumb = info.get("thumbnail") or ""
     if thumb:
@@ -74,6 +82,21 @@ def _pick_thumbnail_url(info: dict) -> str:
     if vid and len(str(vid)) == 11:
         return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     return ""
+
+
+def _extract_available_qualities(info: dict) -> tuple[str, ...]:
+    heights: set[int] = set()
+    for fmt in info.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        vcodec = fmt.get("vcodec")
+        h = fmt.get("height")
+        if vcodec and vcodec != "none" and isinstance(h, int) and h >= 144:
+            heights.add(h)
+    if not heights:
+        return VIDEO_QUALITIES
+    sorted_heights = sorted(heights, reverse=True)
+    return ("Max", *[f"{h}p" for h in sorted_heights])
 
 
 def fetch_thumbnail_bytes(url: str, timeout: float = 8.0) -> bytes | None:
@@ -92,7 +115,7 @@ def fetch_thumbnail_bytes(url: str, timeout: float = 8.0) -> bytes | None:
 
 
 def fetch_media_info(url: str) -> MediaInfo:
-    """Extract video or playlist metadata without downloading."""
+    """Extract video or playlist metadata, description, and available formats."""
     clean_url = url.strip()
     if not clean_url:
         raise ValueError("URL is empty")
@@ -136,52 +159,19 @@ def fetch_media_info(url: str) -> MediaInfo:
     if not thumb_url and entries:
         thumb_url = entries[0].thumbnail_url
 
+    desc = str(info.get("description") or "").strip()
+
     return MediaInfo(
         title=str(info.get("title") or "Untitled"),
         url=str(info.get("webpage_url") or clean_url),
         channel=str(info.get("channel") or info.get("uploader") or ""),
         duration_str=format_duration(info.get("duration")),
+        description=desc,
         thumbnail_url=thumb_url,
+        available_qualities=_extract_available_qualities(info),
         is_playlist=is_playlist,
         entries=entries,
     )
-
-
-def search_youtube(query: str, limit: int = 12) -> list[MediaEntry]:
-    """Search YouTube via yt-dlp without API keys."""
-    clean_query = query.strip()
-    if not clean_query:
-        return []
-
-    opts = {
-        "extract_flat": True,
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{limit}:{clean_query}", download=False)
-
-    results: list[MediaEntry] = []
-    for item in (info or {}).get("entries") or []:
-        if not isinstance(item, dict):
-            continue
-        vid_id = item.get("id") or ""
-        entry_url = item.get("url") or item.get("webpage_url") or ""
-        if entry_url and not str(entry_url).startswith("http") and vid_id:
-            entry_url = f"https://www.youtube.com/watch?v={vid_id}"
-        elif not entry_url and vid_id:
-            entry_url = f"https://www.youtube.com/watch?v={vid_id}"
-        results.append(
-            MediaEntry(
-                title=str(item.get("title") or "Untitled"),
-                url=str(entry_url),
-                channel=str(item.get("channel") or item.get("uploader") or ""),
-                duration_str=format_duration(item.get("duration")),
-                thumbnail_url=_pick_thumbnail_url(item),
-            )
-        )
-    return results
 
 
 def resolve_ffmpeg_path() -> str:
@@ -197,6 +187,37 @@ def resolve_ffmpeg_path() -> str:
 def _height_from_quality(quality: str) -> int | None:
     digits = "".join(ch for ch in quality if ch.isdigit())
     return int(digits) if digits else None
+
+
+def compute_progress(data: dict) -> tuple[float, str]:
+    """Compute real percentage and detail string from yt-dlp hook data."""
+    total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+    downloaded = data.get("downloaded_bytes") or 0
+    frag_idx = data.get("fragment_index") or 0
+    frag_cnt = data.get("fragment_count") or 0
+
+    if total > 0:
+        pct = min(max(downloaded / total * 100.0, 0.0), 100.0)
+    elif frag_cnt > 0:
+        pct = min(max(frag_idx / frag_cnt * 100.0, 0.0), 100.0)
+    else:
+        pct = 0.0
+
+    parts = [f"{pct:5.1f}%"]
+    dl_str = _format_mib(downloaded)
+    tot_str = _format_mib(total)
+    if dl_str and tot_str:
+        parts.append(f"{dl_str} / {tot_str}")
+    elif dl_str:
+        parts.append(dl_str)
+
+    speed = (data.get("_speed_str") or "").strip()
+    eta = (data.get("_eta_str") or "").strip()
+    if speed and speed != "Unknown B/s":
+        parts.append(speed)
+    if eta and eta != "Unknown":
+        parts.append(f"ETA {eta}")
+    return pct, "  |  ".join(parts)
 
 
 def build_ydl_options(
@@ -220,21 +241,12 @@ def build_ydl_options(
         title = info.get("title") or Path(data.get("filename", "")).stem
 
         if status == "downloading":
-            total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-            downloaded = data.get("downloaded_bytes") or 0
-            pct = (downloaded / total * 100.0) if total > 0 else 0.0
-            speed = data.get("_speed_str", "").strip()
-            eta = data.get("_eta_str", "").strip()
-            detail_parts = [f"{pct:5.1f}%"]
-            if speed:
-                detail_parts.append(speed)
-            if eta:
-                detail_parts.append(f"ETA {eta}")
+            pct, detail = compute_progress(data)
             progress_callback(
                 DownloadProgress(
                     status="downloading",
-                    percent=min(max(pct, 0.0), 100.0),
-                    detail="  |  ".join(detail_parts),
+                    percent=pct,
+                    detail=detail,
                     title=title,
                 )
             )

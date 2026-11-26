@@ -1,17 +1,15 @@
 # YT Downloader
 
-Compact Windows desktop app for downloading YouTube videos, movies, songs, and full playlists at maximum quality with thumbnails.
+Compact Windows desktop app for browsing YouTube and downloading videos, movies, songs, and full playlists with thumbnails.
 
 ## Features
 
-- **Preview Cards:** Paste any video or playlist URL to view thumbnail, title, channel, duration, and playlist track list before downloading.
-- **Browse YouTube:** Built-in YouTube search tab with thumbnail cards and one-click Select or Download.
-- **Format & Quality Dropdowns:**
-  - `Video MP4` (`Max`, `2160p`, `1440p`, `1080p`, `720p`, `480p`)
-  - `Video Max` (best native container/resolution)
-  - `MP3` (`Max (320k)`, `192k`, `128k`)
+- **Embedded YouTube Browser:** Click `Browse YT` to open a real YouTube window (Edge WebView2) where you can search, browse, and sign in. Navigating to any video or playlist automatically syncs its URL and preview card.
+- **Preview Cards:** Displays thumbnail, title, channel, duration, description snippet, `Open` button, and a scrollable track list for playlists.
+- **Dynamic Formats & Qualities:** Fetches real available resolutions for the selected video (`2160p`, `1440p`, `1080p`, `720p`, `480p`, etc.) plus `Video MP4`, `Video Max`, and `MP3` (`Max (320k)`, `192k`, `128k`).
+- **Real Download Progress:** Shows percentage, downloaded/total MiB, speed, and ETA.
 - **Thumbnails Included:** Saves `.jpg` thumbnails alongside downloaded media in your chosen folder (playlists are grouped into subfolders).
-- **Portable Storage:** Stores `settings.json` next to the app instead of `C:` AppData.
+- **Portable Storage:** Stores `settings.json` and `.browser_data/` next to the app instead of `C:` AppData.
 
 ## Run from Source
 
@@ -24,5 +22,5 @@ python -m venv .venv
 ## Build Standalone EXE
 
 ```powershell
-.\.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name YTDownloader --icon assets\app.ico --add-data "assets\app.ico;assets" --collect-all yt_dlp main.py
+.\.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name YTDownloader --icon assets\app.ico --add-data "assets\app.ico;assets" --collect-all yt_dlp --collect-all webview main.py
 ```

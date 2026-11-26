@@ -1,5 +1,6 @@
 .venv/
 .build_tmp/
+.browser_data/
 __pycache__/
 *.pyc
 dist/
