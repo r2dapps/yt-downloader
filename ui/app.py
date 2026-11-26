@@ -366,7 +366,7 @@ class DownloaderApp(tk.Tk):
         ).pack(side="left")
 
         self._pl_list_container = tk.Frame(self._card, bg=SURFACE, height=120)
-        self._pl_list_container.pack_propagate(False)
+        self._pl_list_container.grid_propagate(False)
         self._pl_list_container.columnconfigure(0, weight=1)
         self._pl_list_container.rowconfigure(0, weight=1)
 
@@ -391,6 +391,17 @@ class DownloaderApp(tk.Tk):
         self._pl_canvas.configure(yscrollcommand=pl_scroll.set)
         self._pl_canvas.grid(row=0, column=0, sticky="nsew")
         pl_scroll.grid(row=0, column=1, sticky="ns")
+
+        def _on_wheel(event: tk.Event) -> None:
+            if event.delta:
+                self._pl_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self._pl_list_container.bind(
+            "<Enter>", lambda _e: self._pl_canvas.bind_all("<MouseWheel>", _on_wheel)
+        )
+        self._pl_list_container.bind(
+            "<Leave>", lambda _e: self._pl_canvas.unbind_all("<MouseWheel>")
+        )
 
         # Format & Quality dropdowns
         opt_frame = tk.Frame(root, bg=BG)
@@ -791,6 +802,10 @@ class DownloaderApp(tk.Tk):
 
         if thumb_labels:
             threading.Thread(target=_load_thumbs, daemon=True).start()
+
+        self._pl_items_frame.update_idletasks()
+        self._pl_canvas.configure(scrollregion=self._pl_canvas.bbox("all"))
+        self._pl_canvas.yview_moveto(0.0)
 
     def _set_row_thumb(self, lbl: tk.Label, raw: bytes) -> None:
         if not self.winfo_exists() or not lbl.winfo_exists():

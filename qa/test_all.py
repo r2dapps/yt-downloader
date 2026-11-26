@@ -174,7 +174,7 @@ def run_qa() -> None:
     )
     app._url_var.set(ref_single.url)
     app._apply_preview(ref_single, _make_sample_thumb((30, 58, 138), "SAMPLE VIDEO 4K"), None)
-    _grab_window(app, SCREENSHOT_DIR / "download_tab_single.png")
+    _grab_window(app, SCREENSHOT_DIR / "v1_single.png")
 
     ref_pl = MediaInfo(
         title="Sample Ambient Audio Collection",
@@ -187,33 +187,37 @@ def run_qa() -> None:
         is_playlist=True,
         has_video_and_playlist=True,
         entries=[
-            MediaEntry("Track 01 - Morning Horizon", "https://youtu.be/s1", duration_str="3:45"),
-            MediaEntry("Track 02 - Evening Rain", "https://youtu.be/s2", duration_str="4:12"),
-            MediaEntry("Track 03 - Quiet Stream", "https://youtu.be/s3", duration_str="5:08"),
+            MediaEntry(f"Track {i:02d} - Ambient Sample", f"https://youtu.be/s{i}", duration_str=f"3:{10+i:02d}")
+            for i in range(1, 9)
         ],
     )
     app._url_var.set(ref_pl.url)
     app._apply_preview(ref_pl, _make_sample_thumb((22, 101, 52), "SAMPLE PLAYLIST"), None)
-    for idx, color in enumerate(((30, 64, 175), (88, 28, 135), (15, 118, 110))):
+    for idx in range(8):
+        color = ((30, 64, 175), (88, 28, 135), (15, 118, 110))[idx % 3]
         frames = app._pl_items_frame.winfo_children()
         if idx < len(frames):
             lbl = frames[idx].grid_slaves(row=0, column=1)[0]
             app._set_row_thumb(lbl, _make_sample_thumb(color, f"T{idx+1}"))
-    _grab_window(app, SCREENSHOT_DIR / "download_tab_playlist.png")
+    app.update_idletasks()
+    app._pl_canvas.yview_moveto(0.4)
+    assert app._pl_canvas.yview()[0] > 0.0, "Playlist canvas did not scroll!"
+    app._pl_canvas.yview_moveto(0.0)
+    _grab_window(app, SCREENSHOT_DIR / "v1_playlist.png")
 
     app._tabs.select(app._player_tab)
     app._lib_box.delete(0, tk.END)
-    for name in ("[MP3] Track 01 - Morning Horizon", "[MP3] Track 02 - Evening Rain", "[MP4] Sample Nature Documentary"):
+    for name in ("[MP3] Track 01 - Ambient Sample", "[MP3] Track 02 - Ambient Sample", "[MP4] Sample Nature Documentary"):
         app._lib_box.insert(tk.END, name)
     app._lib_box.select_set(0)
-    app._player_title_var.set("Track 01 - Morning Horizon")
+    app._player_title_var.set("Track 01 - Ambient Sample")
     app._player_status_var.set("Playing")
     art = app._player_thumb
     from ui.app import _bytes_to_photo
     art_photo = _bytes_to_photo(_make_sample_thumb((30, 64, 175), "AUDIO"), (96, 54))
     app._player_photo = art_photo
     art.configure(image=art_photo, text="", width=96, height=54)
-    _grab_window(app, SCREENSHOT_DIR / "player_tab.png")
+    _grab_window(app, SCREENSHOT_DIR / "v1_player.png")
 
     app.destroy()
     (ROOT / "qa" / "_ui_settings.json").unlink(missing_ok=True)

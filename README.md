@@ -51,4 +51,4 @@ Latest verified output ([qa/results.txt](qa/results.txt)):
 
 | Single Video Preview | Playlist & Track Picker | Offline Ad-Free Player |
 |---|---|---|
-| ![Single Video](qa/screenshots/download_tab_single.png) | ![Playlist](qa/screenshots/download_tab_playlist.png) | ![Player](qa/screenshots/player_tab.png) |
+| ![Single Video](qa/screenshots/v1_single.png) | ![Playlist](qa/screenshots/v1_playlist.png) | ![Player](qa/screenshots/v1_player.png) |
