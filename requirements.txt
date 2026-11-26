@@ -1,0 +1,4 @@
+yt-dlp>=2026.11.23
+imageio-ffmpeg>=0.8.1
+pillow>=13.0.0
+pyinstaller>=6.22.3

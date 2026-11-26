@@ -1,0 +1,8 @@
+.venv/
+.build_tmp/
+__pycache__/
+*.pyc
+dist/
+downloads/
+settings.json
+*.spec
