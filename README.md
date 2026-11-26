@@ -52,3 +52,7 @@ Latest verified output ([qa/results.txt](qa/results.txt)):
 | Single Video Preview | Playlist & Track Picker | Offline Ad-Free Player |
 |---|---|---|
 | ![Single Video](qa/screenshots/v1_single.png) | ![Playlist](qa/screenshots/v1_playlist.png) | ![Player](qa/screenshots/v1_player.png) |
+
+## Disclaimer & License
+
+This project is provided strictly for **educational and personal purposes only**. See [LICENSE](LICENSE). The authors are not responsible for any unauthorized downloading or redistribution of third-party content.
