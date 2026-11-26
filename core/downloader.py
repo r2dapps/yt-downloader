@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import json
 import sys
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
+from urllib.parse import parse_qs, urlparse
 
 import imageio_ffmpeg
 import yt_dlp
 
 MediaFormat = Literal["mp4", "best_video", "mp3"]
+DownloadScope = Literal["single", "playlist"]
 
 VIDEO_QUALITIES: tuple[str, ...] = ("Max", "2160p", "1440p", "1080p", "720p", "480p", "360p")
 AUDIO_QUALITIES: tuple[str, ...] = ("Max (320k)", "192k", "128k")
+MEDIA_EXTENSIONS = {".mp3", ".m4a", ".mp4", ".webm", ".mkv"}
 
 
 @dataclass(frozen=True)
@@ -48,7 +52,18 @@ class MediaInfo:
     thumbnail_url: str
     available_qualities: tuple[str, ...]
     is_playlist: bool
+    has_video_and_playlist: bool = False
     entries: list[MediaEntry] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LibraryItem:
+    """Downloaded media file paired with its thumbnail if present."""
+
+    title: str
+    media_path: Path
+    thumb_path: Path | None
+    is_audio: bool
 
 
 def format_duration(seconds: int | float | None) -> str:
@@ -99,6 +114,13 @@ def _extract_available_qualities(info: dict) -> tuple[str, ...]:
     return ("Max", *[f"{h}p" for h in sorted_heights])
 
 
+def url_has_video_and_playlist(url: str) -> bool:
+    """Return True if URL points to a specific video inside a playlist."""
+    parsed = urlparse(url.strip())
+    qs = parse_qs(parsed.query)
+    return bool(qs.get("v") and qs.get("list"))
+
+
 def fetch_thumbnail_bytes(url: str, timeout: float = 8.0) -> bytes | None:
     """Fetch thumbnail image bytes for preview rendering."""
     if not url:
@@ -112,6 +134,19 @@ def fetch_thumbnail_bytes(url: str, timeout: float = 8.0) -> bytes | None:
             return resp.read()
     except Exception:
         return None
+
+
+def _oembed_title(video_id: str) -> str:
+    if not video_id:
+        return ""
+    try:
+        url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return str(data.get("title") or "").strip()
+    except Exception:
+        return ""
 
 
 def fetch_media_info(url: str) -> MediaInfo:
@@ -139,19 +174,26 @@ def fetch_media_info(url: str) -> MediaInfo:
     for item in raw_entries:
         if not isinstance(item, dict):
             continue
-        vid_id = item.get("id") or ""
+        vid_id = str(item.get("id") or "")
         entry_url = item.get("url") or item.get("webpage_url") or ""
         if entry_url and not str(entry_url).startswith("http") and vid_id:
             entry_url = f"https://www.youtube.com/watch?v={vid_id}"
         elif not entry_url and vid_id:
             entry_url = f"https://www.youtube.com/watch?v={vid_id}"
+        raw_title = str(item.get("title") or "").strip()
+        if not raw_title or raw_title in ("[Private video]", "[Deleted video]"):
+            if not raw_title and vid_id:
+                raw_title = _oembed_title(vid_id) or f"Video ({vid_id})"
+        thumb = _pick_thumbnail_url(item)
+        if not thumb and len(vid_id) == 11:
+            thumb = f"https://i.ytimg.com/vi/{vid_id}/mqdefault.jpg"
         entries.append(
             MediaEntry(
-                title=str(item.get("title") or "Untitled"),
+                title=raw_title or "Unavailable video",
                 url=str(entry_url or clean_url),
                 channel=str(item.get("channel") or item.get("uploader") or ""),
                 duration_str=format_duration(item.get("duration")),
-                thumbnail_url=_pick_thumbnail_url(item),
+                thumbnail_url=thumb,
             )
         )
 
@@ -170,6 +212,7 @@ def fetch_media_info(url: str) -> MediaInfo:
         thumbnail_url=thumb_url,
         available_qualities=_extract_available_qualities(info),
         is_playlist=is_playlist,
+        has_video_and_playlist=is_playlist and url_has_video_and_playlist(clean_url),
         entries=entries,
     )
 
@@ -226,11 +269,16 @@ def build_ydl_options(
     quality: str,
     progress_callback: Callable[[DownloadProgress], None],
     cancel_check: Callable[[], bool] | None = None,
+    scope: DownloadScope = "playlist",
+    playlist_items: str | None = None,
 ) -> dict:
-    """Build yt-dlp options for selected format, quality, and thumbnail."""
+    """Build yt-dlp options for selected format, quality, scope, and thumbnail."""
     output_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg_path = resolve_ffmpeg_path()
-    outtmpl = str(output_dir / "%(playlist_title&{}|.)s" / "%(title)s.%(ext)s")
+    if scope == "single":
+        outtmpl = str(output_dir / "%(title)s.%(ext)s")
+    else:
+        outtmpl = str(output_dir / "%(playlist_title&{}|.)s" / "%(title)s.%(ext)s")
 
     def _hook(data: dict) -> None:
         if cancel_check and cancel_check():
@@ -263,7 +311,11 @@ def build_ydl_options(
     postprocessors: list[dict] = [
         {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
     ]
-    extra_opts: dict = {}
+    extra_opts: dict = {
+        "noplaylist": scope == "single",
+    }
+    if scope == "playlist" and playlist_items:
+        extra_opts["playlist_items"] = playlist_items
 
     if media_format == "mp3":
         fmt = "ba/b"
@@ -320,8 +372,10 @@ def download_media(
     quality: str,
     progress_callback: Callable[[DownloadProgress], None],
     cancel_check: Callable[[], bool] | None = None,
+    scope: DownloadScope = "playlist",
+    playlist_items: str | None = None,
 ) -> None:
-    """Download a single video, movie, or full playlist with thumbnail."""
+    """Download a single video, movie, or selected playlist items with thumbnail."""
     clean_url = url.strip()
     if not clean_url:
         raise ValueError("URL is empty")
@@ -333,6 +387,8 @@ def download_media(
         quality=quality,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
+        scope=scope,
+        playlist_items=playlist_items,
     )
 
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -345,3 +401,28 @@ def download_media(
             detail="Done",
         )
     )
+
+
+def list_library_items(folder: str | Path) -> list[LibraryItem]:
+    """Scan folder recursively for downloaded media and pair thumbnails."""
+    root = Path(folder)
+    if not root.exists():
+        return []
+
+    items: list[LibraryItem] = []
+    for path in sorted(root.rglob("*"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file():
+            continue
+        ext = path.suffix.lower()
+        if ext not in MEDIA_EXTENSIONS:
+            continue
+        thumb = path.with_suffix(".jpg")
+        items.append(
+            LibraryItem(
+                title=path.stem,
+                media_path=path,
+                thumb_path=thumb if thumb.exists() else None,
+                is_audio=ext in {".mp3", ".m4a"},
+            )
+        )
+    return items

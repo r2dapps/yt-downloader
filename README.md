@@ -1,14 +1,14 @@
 # YT Downloader
 
-Compact Windows desktop app for browsing YouTube and downloading videos, movies, songs, and full playlists with thumbnails.
+Compact Windows desktop app for browsing YouTube ad-free, previewing videos/playlists, downloading at maximum quality with thumbnails, and playing downloaded tracks offline.
 
 ## Features
 
-- **Embedded YouTube Browser:** Click `Browse YT` to open a real YouTube window (Edge WebView2) where you can search, browse, and sign in. Navigating to any video or playlist automatically syncs its URL and preview card.
-- **Preview Cards:** Displays thumbnail, title, channel, duration, description snippet, `Open` button, and a scrollable track list for playlists.
-- **Dynamic Formats & Qualities:** Fetches real available resolutions for the selected video (`2160p`, `1440p`, `1080p`, `720p`, `480p`, etc.) plus `Video MP4`, `Video Max`, and `MP3` (`Max (320k)`, `192k`, `128k`).
-- **Real Download Progress:** Shows percentage, downloaded/total MiB, speed, and ETA.
-- **Thumbnails Included:** Saves `.jpg` thumbnails alongside downloaded media in your chosen folder (playlists are grouped into subfolders).
+- **Embedded YouTube Browser (`Browse YT`):** Real Edge WebView2 YouTube window where you can search, browse, and sign in (session stored locally in `.browser_data/`). Includes a floating bar with **Select**, **Download**, **Dark/Light** theme switch, and automatic ad-skipping.
+- **Smart Single vs. Playlist Choice:** Links containing both a video and a playlist (`watch?v=...&list=...`) show a **This Song Only** vs. **Playlist (`N`)** toggle plus multi-select track picking (`All` / `Clear`).
+- **Preview Cards & Dynamic Formats:** Displays thumbnail, title, channel, duration, description snippet, `Open` button, and real available resolutions (`2160p`, `1440p`, `1080p`, etc.) for `Video MP4`, `Video Max`, and `MP3` (`Max (320k)`, `192k`, `128k`).
+- **Real Progress Bar:** Shows percentage, downloaded/total MiB, speed, and ETA.
+- **Offline Ad-Free Player (`Player` tab):** Scans your download folder and plays downloaded `.mp3` tracks with album art (`Prev`, `Play`, `Pause`, `Stop`, `Next`) or opens downloaded videos.
 - **Portable Storage:** Stores `settings.json` and `.browser_data/` next to the app instead of `C:` AppData.
 
 ## Run from Source
@@ -22,5 +22,33 @@ python -m venv .venv
 ## Build Standalone EXE
 
 ```powershell
-.\.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name YTDownloader --icon assets\app.ico --add-data "assets\app.ico;assets" --collect-all yt_dlp --collect-all webview main.py
+.\.venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed --name YTDownloader-v1 --icon assets\app.ico --add-data "assets\app.ico;assets" --collect-all yt_dlp --collect-all webview main.py
 ```
+
+## QA Test Results
+
+Run the automated QA suite:
+
+```powershell
+.\.venv\Scripts\python.exe .\qa\test_all.py
+```
+
+Latest verified output ([qa/results.txt](qa/results.txt)):
+
+```text
+=== QA START ===
+[PASS] 1. SettingsStore save/load
+[PASS] 2. Single video metadata & formats (9 resolutions)
+[PASS] 3. Playlist detection (42 items, titles & thumbnails verified)
+[PASS] 4. Progress bar calc:  50.0%  |  5.0 MiB / 10.0 MiB  |  2.5MiB/s  |  ETA 00:02 | frag=25.0%
+[PASS] 5. Browser URL filter + Select/Download/Theme/AdSkip JS
+[PASS] 6. NativeAudioPlayer: played=True status=playing paused=True
+[PASS] 7. UI rendered & 3 neutral reference screenshots saved to qa/screenshots/
+=== QA ALL PASSED ===
+```
+
+### Screenshots
+
+| Single Video Preview | Playlist & Track Picker | Offline Ad-Free Player |
+|---|---|---|
+| ![Single Video](qa/screenshots/download_tab_single.png) | ![Playlist](qa/screenshots/download_tab_playlist.png) | ![Player](qa/screenshots/player_tab.png) |

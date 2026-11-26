@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 import threading
@@ -15,13 +16,17 @@ from core.downloader import (
     AUDIO_QUALITIES,
     VIDEO_QUALITIES,
     DownloadProgress,
+    DownloadScope,
+    LibraryItem,
     MediaFormat,
     MediaInfo,
     download_media,
     fetch_media_info,
     fetch_thumbnail_bytes,
+    list_library_items,
 )
 from state.settings import AppSettings, SettingsStore, get_app_dir
+from ui.player import NativeAudioPlayer
 
 BG = "#18181b"
 SURFACE = "#27272a"
@@ -68,7 +73,7 @@ def _bytes_to_photo(raw: bytes | None, size: tuple[int, int]) -> ImageTk.PhotoIm
 
 
 class DownloaderApp(tk.Tk):
-    """Compact desktop app with YouTube browser, preview card, and downloader."""
+    """Compact desktop app with YouTube browser, preview cards, and offline player."""
 
     def __init__(self, store: SettingsStore | None = None) -> None:
         super().__init__()
@@ -78,13 +83,18 @@ class DownloaderApp(tk.Tk):
         self._cancel_event = threading.Event()
         self._is_running = False
         self._preview_photo: ImageTk.PhotoImage | None = None
+        self._player_photo: ImageTk.PhotoImage | None = None
+        self._playlist_photos: list[ImageTk.PhotoImage] = []
+        self._playlist_vars: list[tk.BooleanVar] = []
         self._current_info: MediaInfo | None = None
         self._available_video_qualities: tuple[str, ...] = VIDEO_QUALITIES
         self._browser_proc: subprocess.Popen | None = None
+        self._audio_player = NativeAudioPlayer()
+        self._library_items: list[LibraryItem] = []
 
         self.title("YT Downloader")
-        self.geometry("620x500")
-        self.minsize(560, 460)
+        self.geometry("640x540")
+        self.minsize(580, 500)
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -100,14 +110,18 @@ class DownloaderApp(tk.Tk):
             value=FORMAT_TO_LABEL.get(self.settings.media_format, "Video MP4")
         )
         self._quality_var = tk.StringVar(value=self.settings.quality)
+        self._scope_var = tk.StringVar(value="playlist")
         self._folder_var = tk.StringVar(value=self.settings.download_dir)
         self._status_var = tk.StringVar(value="Idle")
         self._item_var = tk.StringVar(value="")
         self._progress_var = tk.DoubleVar(value=0.0)
+        self._player_title_var = tk.StringVar(value="No track selected")
+        self._player_status_var = tk.StringVar(value="Stopped")
 
         self._configure_styles()
         self._build_ui()
         self._sync_quality_options()
+        self._refresh_library()
 
     def _configure_styles(self) -> None:
         self.option_add("*TCombobox*Listbox.background", SURFACE)
@@ -117,6 +131,20 @@ class DownloaderApp(tk.Tk):
 
         style = ttk.Style(self)
         style.theme_use("clam")
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure(
+            "TNotebook.Tab",
+            background=SURFACE,
+            foreground=MUTED,
+            padding=(12, 5),
+            borderwidth=0,
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", ACCENT)],
+            foreground=[("selected", TEXT)],
+        )
         style.configure(
             "Dark.TCombobox",
             fieldbackground=SURFACE,
@@ -145,8 +173,19 @@ class DownloaderApp(tk.Tk):
         )
 
     def _build_ui(self) -> None:
-        root = tk.Frame(self, bg=BG, padx=14, pady=12)
-        root.pack(fill="both", expand=True)
+        self._tabs = ttk.Notebook(self)
+        self._tabs.pack(fill="both", expand=True, padx=10, pady=10)
+
+        self._dl_tab = tk.Frame(self._tabs, bg=BG, padx=10, pady=10)
+        self._player_tab = tk.Frame(self._tabs, bg=BG, padx=10, pady=10)
+        self._tabs.add(self._dl_tab, text="Download")
+        self._tabs.add(self._player_tab, text="Player")
+
+        self._build_download_tab()
+        self._build_player_tab()
+
+    def _build_download_tab(self) -> None:
+        root = self._dl_tab
         root.columnconfigure(1, weight=1)
 
         # URL row
@@ -207,7 +246,7 @@ class DownloaderApp(tk.Tk):
         self._card = tk.Frame(
             root, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8
         )
-        self._card.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 10))
+        self._card.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         self._card.columnconfigure(1, weight=1)
 
         self._thumb_label = tk.Label(
@@ -272,16 +311,86 @@ class DownloaderApp(tk.Tk):
         )
         self._open_btn.grid(row=3, column=1, sticky="sw", pady=(6, 0))
 
-        self._playlist_box = tk.Listbox(
-            self._card,
-            bg=SURFACE,
+        # Playlist scope + track picker (hidden unless playlist)
+        self._pl_controls = tk.Frame(self._card, bg=CARD)
+        self._single_rb = tk.Radiobutton(
+            self._pl_controls,
+            text="This Song Only",
+            value="single",
+            variable=self._scope_var,
+            bg=CARD,
             fg=TEXT,
-            selectbackground=ACCENT,
-            relief="flat",
-            height=4,
+            selectcolor=SURFACE,
+            activebackground=CARD,
+            activeforeground=TEXT,
             font=("Segoe UI", 8),
         )
-        self._playlist_box.bind("<Double-Button-1>", self._on_playlist_item_dblclick)
+        self._single_rb.pack(side="left", padx=(0, 10))
+
+        self._playlist_rb = tk.Radiobutton(
+            self._pl_controls,
+            text="Playlist",
+            value="playlist",
+            variable=self._scope_var,
+            bg=CARD,
+            fg=TEXT,
+            selectcolor=SURFACE,
+            activebackground=CARD,
+            activeforeground=TEXT,
+            font=("Segoe UI", 8),
+        )
+        self._playlist_rb.pack(side="left", padx=(0, 10))
+
+        tk.Button(
+            self._pl_controls,
+            text="All",
+            command=lambda: self._set_all_playlist(True),
+            bg=SURFACE,
+            fg=TEXT,
+            relief="flat",
+            padx=6,
+            pady=1,
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(0, 4))
+
+        tk.Button(
+            self._pl_controls,
+            text="Clear",
+            command=lambda: self._set_all_playlist(False),
+            bg=SURFACE,
+            fg=TEXT,
+            relief="flat",
+            padx=6,
+            pady=1,
+            font=("Segoe UI", 8),
+        ).pack(side="left")
+
+        self._pl_list_container = tk.Frame(self._card, bg=SURFACE, height=120)
+        self._pl_list_container.pack_propagate(False)
+        self._pl_list_container.columnconfigure(0, weight=1)
+        self._pl_list_container.rowconfigure(0, weight=1)
+
+        self._pl_canvas = tk.Canvas(
+            self._pl_list_container, bg=SURFACE, highlightthickness=0, height=116
+        )
+        pl_scroll = ttk.Scrollbar(
+            self._pl_list_container, orient="vertical", command=self._pl_canvas.yview
+        )
+        self._pl_items_frame = tk.Frame(self._pl_canvas, bg=SURFACE)
+        self._pl_items_frame.bind(
+            "<Configure>",
+            lambda _e: self._pl_canvas.configure(scrollregion=self._pl_canvas.bbox("all")),
+        )
+        self._pl_canvas_win = self._pl_canvas.create_window(
+            (0, 0), window=self._pl_items_frame, anchor="nw"
+        )
+        self._pl_canvas.bind(
+            "<Configure>",
+            lambda e: self._pl_canvas.itemconfigure(self._pl_canvas_win, width=e.width),
+        )
+        self._pl_canvas.configure(yscrollcommand=pl_scroll.set)
+        self._pl_canvas.grid(row=0, column=0, sticky="nsew")
+        pl_scroll.grid(row=0, column=1, sticky="ns")
 
         # Format & Quality dropdowns
         opt_frame = tk.Frame(root, bg=BG)
@@ -400,6 +509,147 @@ class DownloaderApp(tk.Tk):
         )
         self._status_label.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(2, 0))
 
+    def _build_player_tab(self) -> None:
+        tab = self._player_tab
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        top = tk.Frame(tab, bg=BG)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        tk.Button(
+            top,
+            text="Refresh",
+            command=self._refresh_library,
+            bg=SURFACE,
+            fg=TEXT,
+            relief="flat",
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        ).pack(side="left")
+
+        tk.Label(
+            top,
+            textvariable=self._player_status_var,
+            bg=BG,
+            fg=MUTED,
+            font=("Consolas", 9),
+        ).pack(side="right")
+
+        self._lib_box = tk.Listbox(
+            tab,
+            bg=SURFACE,
+            fg=TEXT,
+            selectbackground=ACCENT,
+            relief="flat",
+            font=("Segoe UI", 9),
+        )
+        self._lib_box.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        self._lib_box.bind("<<ListboxSelect>>", self._on_library_select)
+        self._lib_box.bind("<Double-Button-1>", lambda _e: self._play_selected())
+
+        now_card = tk.Frame(
+            tab, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8
+        )
+        now_card.grid(row=2, column=0, sticky="ew")
+        now_card.columnconfigure(1, weight=1)
+
+        self._player_thumb = tk.Label(
+            now_card, text="No art", bg=SURFACE, fg=MUTED, width=14, height=4, font=("Segoe UI", 8)
+        )
+        self._player_thumb.grid(row=0, column=0, rowspan=2, padx=(0, 10))
+
+        tk.Label(
+            now_card,
+            textvariable=self._player_title_var,
+            bg=CARD,
+            fg=TEXT,
+            anchor="w",
+            font=("Segoe UI", 9, "bold"),
+        ).grid(row=0, column=1, sticky="nw")
+
+        ctrls = tk.Frame(now_card, bg=CARD)
+        ctrls.grid(row=1, column=1, sticky="sw", pady=(6, 0))
+
+        for label, cmd in (
+            ("Prev", lambda: self._step_track(-1)),
+            ("Play", self._play_selected),
+            ("Pause", self._toggle_pause),
+            ("Stop", self._stop_playback),
+            ("Next", lambda: self._step_track(1)),
+        ):
+            tk.Button(
+                ctrls,
+                text=label,
+                command=cmd,
+                bg=ACCENT if label == "Play" else SURFACE,
+                fg=TEXT,
+                relief="flat",
+                padx=10,
+                pady=3,
+                font=("Segoe UI", 8, "bold" if label == "Play" else "normal"),
+                cursor="hand2",
+            ).pack(side="left", padx=(0, 6))
+
+    def _refresh_library(self) -> None:
+        self._library_items = list_library_items(self._folder_var.get().strip() or self.settings.download_dir)
+        self._lib_box.delete(0, tk.END)
+        for item in self._library_items:
+            kind = "MP3" if item.is_audio else "VID"
+            self._lib_box.insert(tk.END, f"[{kind}] {item.title}")
+
+    def _on_library_select(self, _event=None) -> None:
+        sel = self._lib_box.curselection()
+        if not sel:
+            return
+        item = self._library_items[sel[0]]
+        self._player_title_var.set(item.title[:60])
+        if item.thumb_path and item.thumb_path.exists():
+            photo = _bytes_to_photo(item.thumb_path.read_bytes(), (96, 54))
+            if photo:
+                self._player_photo = photo
+                self._player_thumb.configure(image=photo, text="", width=96, height=54)
+                return
+        self._player_thumb.configure(image="", text="No art", width=14, height=4)
+
+    def _play_selected(self) -> None:
+        sel = self._lib_box.curselection()
+        if not sel:
+            if self._library_items:
+                self._lib_box.select_set(0)
+                sel = (0,)
+            else:
+                return
+        item = self._library_items[sel[0]]
+        self._on_library_select()
+        if item.is_audio:
+            ok = self._audio_player.play(item.media_path)
+            self._player_status_var.set("Playing" if ok else "Playback error")
+        else:
+            self._audio_player.stop()
+            os.startfile(str(item.media_path))
+            self._player_status_var.set("Opened video")
+
+    def _toggle_pause(self) -> None:
+        if self._audio_player.pause_resume():
+            self._player_status_var.set("Paused" if self._audio_player.is_paused else "Playing")
+
+    def _stop_playback(self) -> None:
+        self._audio_player.stop()
+        self._player_status_var.set("Stopped")
+
+    def _step_track(self, delta: int) -> None:
+        if not self._library_items:
+            return
+        sel = self._lib_box.curselection()
+        idx = sel[0] if sel else 0
+        nxt = (idx + delta) % len(self._library_items)
+        self._lib_box.selection_clear(0, tk.END)
+        self._lib_box.select_set(nxt)
+        self._play_selected()
+
     def _open_yt_browser(self) -> None:
         if self._browser_proc and self._browser_proc.poll() is None:
             return
@@ -424,15 +674,20 @@ class DownloaderApp(tk.Tk):
         for line in proc.stdout:
             clean = line.strip()
             if clean.startswith("URL:"):
-                url = clean[4:].strip()
-                self.after(0, self._on_browser_url, url)
+                self.after(0, self._on_browser_event, clean[4:].strip(), False)
+            elif clean.startswith("SELECT:"):
+                self.after(0, self._on_browser_event, clean[7:].strip(), False)
+            elif clean.startswith("DOWNLOAD:"):
+                self.after(0, self._on_browser_event, clean[9:].strip(), True)
 
-    def _on_browser_url(self, url: str) -> None:
-        if not self.winfo_exists():
+    def _on_browser_event(self, url: str, start_download: bool) -> None:
+        if not self.winfo_exists() or not url:
             return
         if url != self._url_var.get().strip():
             self._url_var.set(url)
             self._fetch_preview()
+        if start_download:
+            self._start_download()
 
     def _on_format_change(self, _event=None) -> None:
         self._sync_quality_options()
@@ -450,6 +705,7 @@ class DownloaderApp(tk.Tk):
         if chosen:
             self._folder_var.set(chosen)
             self._save_settings()
+            self._refresh_library()
 
     def _save_settings(self) -> None:
         fmt = FORMAT_LABELS.get(self._format_label_var.get(), "mp4")
@@ -468,7 +724,8 @@ class DownloaderApp(tk.Tk):
         self._card_title.configure(text="Loading preview...")
         self._card_meta.configure(text="")
         self._card_desc.configure(text="")
-        self._playlist_box.grid_forget()
+        self._pl_controls.grid_forget()
+        self._pl_list_container.grid_forget()
 
         def _worker() -> None:
             try:
@@ -479,6 +736,69 @@ class DownloaderApp(tk.Tk):
                 self.after(0, self._apply_preview, None, None, str(exc))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _set_all_playlist(self, checked: bool) -> None:
+        for var in self._playlist_vars:
+            var.set(checked)
+
+    def _populate_playlist_rows(self, info: MediaInfo) -> None:
+        for child in self._pl_items_frame.winfo_children():
+            child.destroy()
+        self._playlist_photos.clear()
+        self._playlist_vars.clear()
+
+        thumb_labels: list[tuple[tk.Label, str]] = []
+        for idx, entry in enumerate(info.entries, 1):
+            var = tk.BooleanVar(value=True)
+            self._playlist_vars.append(var)
+
+            row = tk.Frame(self._pl_items_frame, bg=CARD, pady=2, padx=4)
+            row.pack(fill="x", pady=(0, 2))
+            row.columnconfigure(2, weight=1)
+
+            tk.Checkbutton(
+                row,
+                variable=var,
+                bg=CARD,
+                fg=TEXT,
+                selectcolor=SURFACE,
+                activebackground=CARD,
+                activeforeground=TEXT,
+            ).grid(row=0, column=0, padx=(0, 4))
+
+            t_lbl = tk.Label(row, text="", bg=SURFACE, width=7, height=2)
+            t_lbl.grid(row=0, column=1, padx=(0, 6))
+            if entry.thumbnail_url:
+                thumb_labels.append((t_lbl, entry.thumbnail_url))
+
+            dur = f" [{entry.duration_str}]" if entry.duration_str else ""
+            tk.Label(
+                row,
+                text=f"{idx}. {entry.title}{dur}",
+                bg=CARD,
+                fg=TEXT,
+                anchor="w",
+                font=("Segoe UI", 8),
+            ).grid(row=0, column=2, sticky="ew")
+
+        def _load_thumbs() -> None:
+            for lbl, t_url in thumb_labels[:25]:
+                if not self.winfo_exists():
+                    return
+                raw = fetch_thumbnail_bytes(t_url, timeout=4.0)
+                if raw:
+                    self.after(0, self._set_row_thumb, lbl, raw)
+
+        if thumb_labels:
+            threading.Thread(target=_load_thumbs, daemon=True).start()
+
+    def _set_row_thumb(self, lbl: tk.Label, raw: bytes) -> None:
+        if not self.winfo_exists() or not lbl.winfo_exists():
+            return
+        photo = _bytes_to_photo(raw, (48, 27))
+        if photo:
+            self._playlist_photos.append(photo)
+            lbl.configure(image=photo, width=48, height=27)
 
     def _apply_preview(
         self, info: MediaInfo | None, thumb_bytes: bytes | None, err: str | None
@@ -516,23 +836,21 @@ class DownloaderApp(tk.Tk):
             self._thumb_label.configure(image="", text="No image", width=22, height=5)
 
         if info.is_playlist and info.entries:
-            self._playlist_box.delete(0, tk.END)
-            for idx, entry in enumerate(info.entries, 1):
-                dur = f" [{entry.duration_str}]" if entry.duration_str else ""
-                self._playlist_box.insert(tk.END, f"{idx}. {entry.title}{dur}")
-            self._playlist_box.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        else:
-            self._playlist_box.grid_forget()
+            self._playlist_rb.configure(text=f"Playlist ({len(info.entries)})")
+            if info.has_video_and_playlist:
+                self._single_rb.pack(side="left", padx=(0, 10))
+                self._scope_var.set("single")
+            else:
+                self._single_rb.pack_forget()
+                self._scope_var.set("playlist")
 
-    def _on_playlist_item_dblclick(self, _event=None) -> None:
-        if not self._current_info or not self._current_info.entries:
-            return
-        sel = self._playlist_box.curselection()
-        if not sel:
-            return
-        entry = self._current_info.entries[sel[0]]
-        self._url_var.set(entry.url)
-        self._fetch_preview()
+            self._populate_playlist_rows(info)
+            self._pl_controls.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 4))
+            self._pl_list_container.grid(row=5, column=0, columnspan=2, sticky="ew")
+        else:
+            self._scope_var.set("single")
+            self._pl_controls.grid_forget()
+            self._pl_list_container.grid_forget()
 
     def _open_current_url(self) -> None:
         url = self._current_info.url if self._current_info else self._url_var.get().strip()
@@ -569,6 +887,17 @@ class DownloaderApp(tk.Tk):
         fmt = self.settings.media_format
         quality = self.settings.quality
         target_dir = Path(self.settings.download_dir)
+        scope: DownloadScope = "single" if self._scope_var.get() == "single" else "playlist"
+        playlist_items: str | None = None
+        if scope == "playlist" and self._current_info and self._current_info.is_playlist:
+            selected = [str(i + 1) for i, v in enumerate(self._playlist_vars) if v.get()]
+            if not selected:
+                self._status_var.set("Select at least 1 playlist item")
+                self._status_label.configure(fg=DANGER)
+                self._set_running(False)
+                return
+            if len(selected) < len(self._current_info.entries):
+                playlist_items = ",".join(selected)
 
         def _worker() -> None:
             try:
@@ -579,6 +908,8 @@ class DownloaderApp(tk.Tk):
                     quality=quality,
                     progress_callback=lambda p: self.after(0, self._handle_progress, p),
                     cancel_check=self._cancel_event.is_set,
+                    scope=scope,
+                    playlist_items=playlist_items,
                 )
             except Exception as exc:
                 msg = "Cancelled" if self._cancel_event.is_set() else str(exc)
@@ -606,6 +937,7 @@ class DownloaderApp(tk.Tk):
         if progress.status == "done":
             self._status_label.configure(fg=SUCCESS)
             self._set_running(False)
+            self._refresh_library()
         elif progress.status == "error":
             self._status_label.configure(fg=DANGER)
             self._set_running(False)
@@ -614,6 +946,7 @@ class DownloaderApp(tk.Tk):
 
     def _on_close(self) -> None:
         self._cancel_event.set()
+        self._audio_player.stop()
         if self._browser_proc and self._browser_proc.poll() is None:
             self._browser_proc.terminate()
         self.destroy()
